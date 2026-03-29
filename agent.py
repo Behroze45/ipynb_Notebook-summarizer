@@ -3,8 +3,14 @@ from langchain_ollama import ChatOllama
 from langchain_core.tools import tool
 
 import nbformat
+from nbconvert import MarkdownExporter
+import os
 import subprocess
+import shutil
 
+import warnings
+# Suppress MissingIDFieldWarning globally
+warnings.filterwarnings("ignore", category=nbformat.validator.MissingIDFieldWarning)
 
 # ✅ TOOL 1 — Summarize Notebook (LOAD + SUMMARIZE in one tool)
 @tool
@@ -46,46 +52,75 @@ def summarize_notebook_from_path(path: str) -> str:
 
 
 @tool
-def notebook_to_pdf(path: str) -> str:
+def notebook_to_pdf_or_md(path: str) -> str:
     """
-    Convert a Jupyter notebook to PDF safely on Windows.
-    Tries webpdf first; falls back to classic PDF if webpdf fails.
-    Input: Full path to .ipynb file
-    Output: Returns PDF path or error message.
+    Convert a Jupyter Notebook to PDF if a PDF engine is installed.
+    If not, fall back to generating a Markdown file.
+
+    Returns the path of the created file or an error message.
     """
-    import subprocess
-    import os
-
-    pdf_path = path.replace(".ipynb", ".pdf")
-
     try:
-        print("TOOL CALLED: pdf (webpdf)")
+        path = os.path.abspath(path)
+        if not os.path.exists(path):
+            return f"❌ Notebook file not found: {path}"
 
-        # First try webpdf
-        result = subprocess.run(
-            ["jupyter", "nbconvert", "--to", "webpdf", path],
-            capture_output=True,
-            text=True
-        )
-        if result.returncode == 0 and os.path.exists(pdf_path):
-            return f"✅ PDF created successfully via webpdf!\n📂 File: {pdf_path}"
-        else:
-            # Fallback to standard PDF (LaTeX)
-            print("⚠️ WebPDF failed, trying classic PDF (LaTeX required)...")
+        # Load notebook safely, suppress MissingID warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", nbformat.validator.MissingIDFieldWarning)
+            nb = nbformat.read(path, as_version=4)
+            try:
+                nb.normalize()
+            except Exception:
+                # Ignore normalize errors, proceed anyway
+                pass
+
+        # Convert to Markdown
+        exporter = MarkdownExporter()
+        body, _ = exporter.from_notebook_node(nb)
+
+        if not body.strip():
+            return "❌ Notebook seems empty or could not be converted to Markdown."
+
+        md_path = path.replace(".ipynb", ".md")
+        pdf_path = path.replace(".ipynb", ".pdf")
+
+        # Save Markdown
+        with open(md_path, "w", encoding="utf-8") as f:
+            f.write(body)
+
+        # Check for PDF engines
+        pdf_engine = None
+        if shutil.which("wkhtmltopdf"):
+            pdf_engine = "wkhtmltopdf"
+        elif shutil.which("xelatex"):
+            pdf_engine = "xelatex"
+        elif shutil.which("lualatex"):
+            pdf_engine = "lualatex"
+
+        # Try PDF conversion if engine is available
+        if pdf_engine:
             result = subprocess.run(
-                ["jupyter", "nbconvert", "--to", "pdf", path],
+                ["pandoc", md_path, "-o", pdf_path, f"--pdf-engine={pdf_engine}"],
                 capture_output=True,
                 text=True
             )
             if result.returncode == 0 and os.path.exists(pdf_path):
-                return f"✅ PDF created successfully via classic PDF!\n📂 File: {pdf_path}"
+                return f"✅ PDF created successfully!\n📂 File: {pdf_path}"
             else:
-                return f"❌ Failed to convert notebook. Error:\n{result.stderr}"
+                return (
+                    f"⚠️ PDF generation failed, but Markdown created.\n"
+                    f"PDF Engine: {pdf_engine}\n"
+                    f"Markdown File: {md_path}\n"
+                    f"Error: {result.stderr}"
+                )
+
+        # No PDF engine, return Markdown
+        return f"ℹ️ PDF engine not found. Markdown file created:\n📂 {md_path}"
 
     except Exception as e:
         return f"❌ Exception occurred: {e}"
     
-    
+
 # 🤖 AGENT
 def create_notebook_agent():
     llm = ChatOllama(
@@ -95,7 +130,7 @@ def create_notebook_agent():
 
     agent = create_agent(
         model=llm,
-        tools=[summarize_notebook_from_path, notebook_to_pdf],
+        tools=[summarize_notebook_from_path, notebook_to_pdf_or_md],
         system_prompt="""
         You are a Notebook Assistant.
 

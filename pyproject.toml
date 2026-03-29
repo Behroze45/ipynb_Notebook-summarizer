@@ -12,4 +12,5 @@ dependencies = [
     "nbconvert[webpdf]>=7.17.0",
     "nbformat>=5.10.4",
     "pypandoc>=1.17",
+    "pyppeteer>=2.0.0",
 ]
